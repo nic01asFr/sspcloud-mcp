@@ -2,6 +2,12 @@
 
 ## 0.6.0 (non publié)
 
+- **Bascule GPU** : la premiere installation d'un projet (`gpu_switch`, `project_start(gpu=true)`)
+  voit de nouveau le depot Helm qu'elle declare (`repo inseefrlab not found`). Un pod GPU
+  **Pending** hors projets geres compte comme detenteur du slot (`external_holder`,
+  `external_holder_phase`) et la bascule est refusee (`NO_GPU_QUOTA`) au lieu d'attendre.
+  Un pod cible qu'aucun noeud ne peut accueillir pendant 60 s (`PASSERELLE_GPU_UNSCHEDULABLE_S`)
+  donne `GPU_POD_UNSCHEDULABLE` avec le message du planificateur ; il reste en file.
 - **Securite OAuth** (reprise de `179e230`) : `/authorize` valide `redirect_uri` contre celles
   declarees a l'enregistrement et exige un consentement explicite par couple (client,
   redirection) ; PKCE S256 obligatoire et lie au client ; le code ne porte plus la cle maitre.
