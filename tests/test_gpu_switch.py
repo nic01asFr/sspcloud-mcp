@@ -60,6 +60,8 @@ def cluster(monkeypatch, pods, statefulsets=""):
         return 0, "", ""
 
     monkeypatch.setattr(T, "kubectl", fake_kubectl)
+    # Jamais de vrai fil de surveillance : il tournerait sur l'horloge simulée.
+    monkeypatch.setattr(G, "_start_watchdog", lambda ns: None)
 
 
 def test_gpu_install_sees_the_repo_it_declared(monkeypatch):
@@ -143,5 +145,16 @@ def test_brief_unschedulable_state_is_tolerated(monkeypatch):
     monkeypatch.setattr(G, "time", clock)
     monkeypatch.setattr(G, "_suspend", lambda *a: "helm")
     monkeypatch.setattr(G, "_wait_token", lambda *a: "tok")
-    monkeypatch.setattr(G, "_start_watchdog", lambda ns: None)
     assert G.ensure_slot("demo", NS)["pod"] == target
+
+
+def test_queued_pod_stays_under_the_idle_watchdog(monkeypatch):
+    """Le pod laissé en file peut démarrer plus tard : il doit rester surveillé."""
+    started = []
+    cluster(monkeypatch, [pod(G.gpu_pod("demo"), "Pending", unschedulable=UNSCHEDULABLE)])
+    monkeypatch.setattr(G, "time", Clock())
+    monkeypatch.setattr(G, "_suspend", lambda *a: "helm")
+    monkeypatch.setattr(G, "_start_watchdog", started.append)
+    with pytest.raises(MCPToolError):
+        G.ensure_slot("demo", NS)
+    assert started == [NS]

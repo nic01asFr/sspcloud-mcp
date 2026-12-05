@@ -393,13 +393,15 @@ def ensure_slot(project: str, namespace: str, *, preempt: bool = True,
                               password or _secrets.token_hex(16))
             switched = True
 
+        # Avant l'attente : un pod laissé en file (échec ci-dessous) peut démarrer
+        # plus tard et doit rester soumis à la mise à zéro sur inactivité.
+        _start_watchdog(namespace)
         if not _wait_pod_running(target_pod, namespace, timeout_s):
             from .errors import MCPToolError
             raise MCPToolError("GPU_POD_TIMEOUT",
                                f"Pod GPU {target_pod} pas Running à temps.",
                                "Cold start GPU ~5-8 min ; réessayez gpu_switch.")
         tok = _wait_token(target_pod, namespace, 120)
-        _start_watchdog(namespace)
         return {"pod": target_pod, "token": tok, "switched": switched,
                 "reused": False, "project": project}
 
