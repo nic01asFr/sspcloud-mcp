@@ -118,8 +118,11 @@ def _gpu_quota(namespace: str) -> tuple[int, int]:
     return used, limit
 
 
-def external_gpu_holder(namespace: str) -> str | None:
-    """Pod Running qui tient un GPU SANS être un projet géré (= prod). Sinon None."""
+def _external_gpu_pod(namespace: str) -> tuple[str, str] | None:
+    """(nom, phase) du pod qui compte dans le quota GPU SANS être un projet géré.
+
+    Un pod Pending est compté : il consomme le quota avant même d'être placé.
+    """
     import json
     rc, out, _ = T.kubectl("get", "pods", "-o", "json",
                            namespace=namespace, timeout=20)
@@ -127,7 +130,8 @@ def external_gpu_holder(namespace: str) -> str | None:
         return None
     try:
         for p in json.loads(out).get("items", []):
-            if p.get("status", {}).get("phase") != "Running":
+            phase = p.get("status", {}).get("phase")
+            if phase not in ("Running", "Pending"):
                 continue
             name = p["metadata"]["name"]
             if name.startswith(_PROJ_PREFIX) and name.endswith(f"-{GPU_CHART}-0"):
@@ -135,10 +139,16 @@ def external_gpu_holder(namespace: str) -> str | None:
             for c in p["spec"].get("containers", []):
                 req = c.get("resources", {}).get("requests", {})
                 if any("nvidia" in k for k in req):
-                    return name
+                    return name, phase
     except Exception:
         pass
     return None
+
+
+def external_gpu_holder(namespace: str) -> str | None:
+    """Pod (Running ou Pending) hors projets gérés qui tient un GPU. Sinon None."""
+    found = _external_gpu_pod(namespace)
+    return found[0] if found else None
 
 
 # ── kubectl helpers ───────────────────────────────────────────────────────────
@@ -245,13 +255,54 @@ def _wait_pod_terminated(pod: str, namespace: str, timeout_s: int) -> bool:
     return False
 
 
+def _unschedulable_reason(pod: str, namespace: str) -> str:
+    """Message du planificateur si le pod ne peut être placé sur aucun nœud, sinon ''."""
+    import json
+    rc, out, _ = T.kubectl("get", "pod", pod, "-o", "json",
+                           namespace=namespace, timeout=15)
+    if rc != 0 or not out.strip():
+        return ""
+    try:
+        for c in json.loads(out).get("status", {}).get("conditions", []):
+            if (c.get("type") == "PodScheduled" and c.get("status") == "False"
+                    and c.get("reason") == "Unschedulable"):
+                return c.get("message") or "Unschedulable"
+    except ValueError:
+        pass
+    return ""
+
+
 def _wait_pod_running(pod: str, namespace: str, timeout_s: int) -> bool:
+    """Attend le pod. Lève GPU_POD_UNSCHEDULABLE s'il reste non plaçable pendant
+    _UNSCHEDULABLE_GRACE_S : attendre le délai complet dépasserait l'appel client."""
     deadline = time.time() + timeout_s
+    blocked_since = None
     while time.time() < deadline:
         if T.pod_running(pod, namespace):
             return True
+        reason = _unschedulable_reason(pod, namespace)
+        if not reason:
+            blocked_since = None
+        elif blocked_since is None:
+            blocked_since = time.time()
+        elif time.time() - blocked_since >= _UNSCHEDULABLE_GRACE_S:
+            raise _unschedulable_error(pod, reason)
         time.sleep(4)
     return False
+
+
+def _unschedulable_error(pod: str, reason: str):
+    from .errors import MCPToolError
+    project = project_of(pod[:-2]) if pod.endswith("-0") else None
+    return MCPToolError(
+        "GPU_POD_UNSCHEDULABLE",
+        f"Pod GPU {pod} impossible à placer : {reason[:300]}",
+        "Le pod reste en file et occupe le quota GPU ; il démarrera si un nœud se "
+        f"libère (suivez-le avec workload_status(target='pod/{pod}')). Pour renoncer "
+        f"et libérer le slot : gpu_release(project='{project}'). Relancer gpu_switch "
+        "tout de suite ne changera rien.",
+        extra={"suggested_tools": ["workload_status", "gpu_release"],
+               "target": f"pod/{pod}"})
 
 
 def _wait_token(pod: str, namespace: str, timeout_s: int) -> str:
@@ -266,7 +317,7 @@ def _wait_token(pod: str, namespace: str, timeout_s: int) -> str:
 
 
 def _helm_install_gpu(project: str, namespace: str, password: str) -> None:
-    from ._helm import find_helm, ensure_helm_repo
+    from ._helm import find_helm, ensure_helm_repo, helm_env
     helm = find_helm()
     ensure_helm_repo(
         helm, "https://inseefrlab.github.io/helm-charts-interactive-services")
@@ -279,7 +330,8 @@ def _helm_install_gpu(project: str, namespace: str, password: str) -> None:
            # Le chart GPU exige la valeur en STRING (schema), pas en nombre.
            "--set-string", "resources.requests.nvidia\\.com/gpu=1",
            "--set-string", "resources.limits.nvidia\\.com/gpu=1"]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+                       env=helm_env())
     if r.returncode != 0:
         from .errors import MCPToolError
         raise MCPToolError("GPU_HELM_FAILED",
@@ -321,16 +373,17 @@ def ensure_slot(project: str, namespace: str, *, preempt: bool = True,
                                  timeout_s=min(120, timeout_s))
             switched = True
 
-        # Pré-check : un pod GPU HORS projets gérés (prod) tient-il le slot ?
+        # Pré-check : un pod GPU HORS projets gérés tient-il le slot ?
         # Basé sur les pods (RBAC toujours OK), indépendant du ResourceQuota.
         # On échoue NET (pas de statefulset coincé, pas de timeout 600s) en
         # nommant le détenteur — le broker ne préempte JAMAIS la prod.
-        ext = external_gpu_holder(namespace)
+        ext = _external_gpu_pod(namespace)
         if ext:
             from .errors import no_gpu_quota
             raise no_gpu_quota(
-                f"slot GPU occupé par '{ext}' (hors projets gérés). "
-                f"Libérez-le (arrêt du service via l'UI Onyxia) avant de basculer.")
+                f"slot GPU occupé par '{ext[0]}' ({ext[1]}, hors projets gérés). "
+                "Libérez-le avant de basculer : arrêt du service via l'UI Onyxia, ou "
+                "session_stop(uninstall=true) sur la session qui l'a lancé.")
 
         # Amener la cible à replicas=1 (install si absente).
         if _sts_exists(target_sts, namespace):
@@ -399,11 +452,13 @@ def gpu_utilization(pod: str, namespace: str) -> dict:
 def status(namespace: str) -> dict:
     projects = list_gpu_statefulsets(namespace)
     holder = current_holder(namespace)          # projet géré qui tient le slot
-    ext = external_gpu_holder(namespace)         # service prod qui tient le slot
+    found = _external_gpu_pod(namespace)         # pod hors broker (prod, lancement direct)
+    ext = found[0] if found else None
     used, limit = _gpu_quota(namespace)
     out = {
         "managed_holder": holder["project"] if holder else None,
         "external_holder": ext,                  # ex: zebra-gpu-bridge (prod)
+        "external_holder_phase": found[1] if found else None,
         "gpu_projects": sorted({p["project"] for p in projects}),
         "quota": {"used": used, "limit": limit},
         "slot_free": holder is None and ext is None and (not limit or used < limit),
@@ -416,6 +471,9 @@ def status(namespace: str) -> dict:
 
 
 # ── Watchdog idle util-aware (B2) ─────────────────────────────────────────────
+
+_UNSCHEDULABLE_GRACE_S = int(
+    __import__("os").getenv("PASSERELLE_GPU_UNSCHEDULABLE_S", "60"))
 
 _IDLE_THRESHOLD_PCT = 5
 _IDLE_MINUTES = int(__import__("os").getenv("PASSERELLE_GPU_IDLE_MIN", "30"))
