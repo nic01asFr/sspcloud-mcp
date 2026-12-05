@@ -49,6 +49,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "sspcloud-mcp.fullname" . }}
                   key: PASSERELLE_MCP_BEARER
+            {{- /* default dict : une release anterieure reprise par --reuse-values n'a pas la cle */}}
+            {{- if (.Values.shellMode | default dict).enabled }}
+            - name: SHELL_MODE_ENABLED
+              value: "true"
+            - name: SHELL_MODE_PODS
+              value: {{ join "," .Values.shellMode.pods | quote }}
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- if .Values.probes.readiness.enabled }}
