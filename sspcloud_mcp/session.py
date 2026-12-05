@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import onyxia_registry as O
+from . import shell_policy
 from . import transports as T
 from .kernel_client import KernelClient, ExecResult
 from .errors import (MCPToolError, no_session, pod_unreachable, exec_timeout, session_busy,
@@ -501,7 +502,12 @@ class SessionManager:
 
     async def _exec_bash_shell(self, s: DevSession, command: str,
                                budget: float) -> dict:
-        """Exécute une commande via kubectl exec (mode shell)."""
+        """Exécute une commande via kubectl exec (mode shell).
+
+        Point de passage unique vers le pod (commandes, fichiers, tâches de fond) :
+        la politique y est revérifiée pour les sessions déjà ouvertes.
+        """
+        shell_policy.require_pod(s.pod)
         import logging
         _log = logging.getLogger(__name__)
         # Audit : premier mot + longueur seulement (jamais le contenu — secrets possibles).

@@ -14,7 +14,14 @@ import pytest
 import sspcloud_mcp.transports as T
 from sspcloud_mcp.session import SessionManager, DevSession
 from sspcloud_mcp.errors import MCPToolError
-from sspcloud_mcp import tools
+from sspcloud_mcp import shell_policy, tools
+
+
+@pytest.fixture(autouse=True)
+def _mode_shell_ouvert(monkeypatch):
+    """Par defaut : mode shell actif pour atelier-0. Chaque test peut restreindre."""
+    monkeypatch.setattr(shell_policy, "ENABLED", True)
+    monkeypatch.setattr(shell_policy, "PODS", frozenset({"atelier-0"}))
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -107,7 +114,7 @@ def test_exec_python_refuse_en_mode_shell():
 
 def test_shell_mode_disabled_bloque(monkeypatch):
     """tools.session_start lève SHELL_MODE_DISABLED si SHELL_MODE_ENABLED est absent."""
-    monkeypatch.setattr(tools, "_SHELL_MODE_ENABLED", False)
+    monkeypatch.setattr(shell_policy, "ENABLED", False)
     monkeypatch.setenv("SSPCLOUD_NAMESPACE", "ns")
 
     s = DevSession(id="x", namespace="ns", pod="atelier-0", mode="shell")
@@ -126,8 +133,8 @@ def test_shell_mode_disabled_bloque(monkeypatch):
 
 def test_shell_mode_enabled_autorise(monkeypatch):
     """Avec SHELL_MODE_ENABLED=true, session_start(mode='shell') aboutit."""
-    monkeypatch.setattr(tools, "_SHELL_MODE_ENABLED", True)
-    monkeypatch.setattr(tools, "_SHELL_MODE_PODS", frozenset({"atelier-0"}))
+    monkeypatch.setattr(shell_policy, "ENABLED", True)
+    monkeypatch.setattr(shell_policy, "PODS", frozenset({"atelier-0"}))
     monkeypatch.setenv("SSPCLOUD_NAMESPACE", "ns")
 
     s = DevSession(id="x", namespace="ns", pod="atelier-0")
@@ -146,8 +153,8 @@ def test_shell_mode_enabled_autorise(monkeypatch):
 @pytest.mark.parametrize("autorises", [frozenset(), frozenset({"atelier-0"})])
 def test_pod_hors_liste_refuse(monkeypatch, autorises):
     """Activé mais pod non nommé (liste vide ou autre pod) : SHELL_POD_NOT_ALLOWED."""
-    monkeypatch.setattr(tools, "_SHELL_MODE_ENABLED", True)
-    monkeypatch.setattr(tools, "_SHELL_MODE_PODS", autorises)
+    monkeypatch.setattr(shell_policy, "ENABLED", True)
+    monkeypatch.setattr(shell_policy, "PODS", autorises)
     monkeypatch.setenv("SSPCLOUD_NAMESPACE", "ns")
     mgr = _FakeMgr(DevSession(id="x", namespace="ns"))
     with pytest.raises(MCPToolError) as exc:
@@ -162,12 +169,12 @@ def test_liste_lue_dans_lenvironnement(monkeypatch):
     import importlib
     monkeypatch.setenv("SHELL_MODE_PODS", "atelier-0, autre-0  ,")
     try:
-        importlib.reload(tools)
-        assert tools._SHELL_MODE_PODS == frozenset({"atelier-0", "autre-0"})
+        importlib.reload(shell_policy)
+        assert shell_policy.PODS == frozenset({"atelier-0", "autre-0"})
     finally:
         monkeypatch.delenv("SHELL_MODE_PODS", raising=False)
-        importlib.reload(tools)
-    assert tools._SHELL_MODE_PODS == frozenset()
+        importlib.reload(shell_policy)
+    assert shell_policy.PODS == frozenset()
 
 
 # ── 6. Entrées hostiles ───────────────────────────────────────────────────────
@@ -182,7 +189,7 @@ def test_mode_inconnu_refuse(monkeypatch):
 
 @pytest.mark.parametrize("pod", ["--all-namespaces", "-n", "a b", "A;rm", ""])
 def test_nom_de_pod_hostile_refuse_en_shell(monkeypatch, pod):
-    monkeypatch.setattr(tools, "_SHELL_MODE_ENABLED", True)
+    monkeypatch.setattr(shell_policy, "ENABLED", True)
     monkeypatch.setenv("SSPCLOUD_NAMESPACE", "ns")
     mgr = _FakeMgr(DevSession(id="x"))
     with pytest.raises(MCPToolError) as exc:
@@ -299,3 +306,39 @@ def test_shell_kubectl_fige_donne_exec_timeout(monkeypatch):
     with pytest.raises(MCPToolError) as exc:
         _run(_mgr_shell().exec_bash("s", "x", timeout=5))
     assert exc.value.code == "EXEC_TIMEOUT"
+
+
+# ── 9. Une session sauvegardée suit les réglages en vigueur ───────────────────
+
+_ACCES = {
+    "exec": lambda m: m.exec_bash("s", "ls"),
+    "arriere_plan": lambda m: m.exec_background("s", "ls", lang="bash"),
+    "suivi": lambda m: m.poll_job("s", "abc"),
+    "lecture": lambda m: tools.read_file(m, {"session_id": "s", "path": "/tmp/x"}),
+    "ecriture": lambda m: tools.write_file(m, {"session_id": "s", "path": "/tmp/x", "content": "a"}),
+    "liste": lambda m: tools.list_files(m, {"session_id": "s", "path": "/tmp"}),
+}
+
+
+@pytest.mark.parametrize("acces", sorted(_ACCES))
+@pytest.mark.parametrize("reglage,valeur,code", [
+    ("ENABLED", False, "SHELL_MODE_DISABLED"),
+    ("PODS", frozenset({"autre-0"}), "SHELL_POD_NOT_ALLOWED"),
+])
+def test_session_existante_refusee_apres_retrait(monkeypatch, acces, reglage, valeur, code):
+    appels = []
+    monkeypatch.setattr(T, "kubectl", lambda *a, **k: appels.append(a) or (0, "1\n", ""))
+    monkeypatch.setattr(shell_policy, reglage, valeur)
+    with pytest.raises(MCPToolError) as exc:
+        _run(_ACCES[acces](_mgr_shell()))
+    assert exc.value.code == code
+    assert appels == []
+
+
+@pytest.mark.parametrize("demande,lu", [(10**9, 1_000_001), (-5, 1), (200, 201)])
+def test_read_file_shell_borne_max_bytes(monkeypatch, demande, lu):
+    appels = []
+    monkeypatch.setattr(T, "kubectl", lambda *a, **k: appels.append(a) or (0, "abc", ""))
+    _run(tools.read_file(_mgr_shell(), {"session_id": "s", "path": "/tmp/x",
+                                        "max_bytes": demande}))
+    assert appels[0][-1] == f"head -c {lu} /tmp/x"

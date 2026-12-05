@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import time
 import uuid
 
@@ -20,15 +19,12 @@ from . import deploy_ops as D
 from . import gpu_broker as G
 from . import onyxia_registry as O
 from . import ops
-from .errors import MCPToolError, shell_mode_disabled, shell_pod_not_allowed
+from . import shell_policy
+from .errors import MCPToolError
 from .session import SYNC_BUDGET_S
 
 _SHELL_WRITE_MAX = 64_000   # base64 (+33 %) reste sous MAX_ARG_STRLEN (128 Kio)
-_SHELL_MODE_ENABLED = os.getenv("SHELL_MODE_ENABLED", "").lower() in ("1", "true", "yes")
-# Liste blanche des pods ouvrables en mode shell (noms exacts, séparés par des
-# virgules ou des espaces). Vide = aucun : l'activation sans liste ne donne accès à rien.
-_SHELL_MODE_PODS = frozenset(
-    p for p in re.split(r"[,\s]+", os.getenv("SHELL_MODE_PODS", "")) if p)
+_SHELL_READ_MAX = 1_000_000  # la sortie de kubectl est tenue en memoire par le serveur
 
 _NS_DEFAULT = os.getenv("SSPCLOUD_NAMESPACE", "")
 
@@ -56,16 +52,15 @@ async def session_start(mgr, args: dict) -> dict:
     mode = args.get("mode", "jupyter")
     if mode not in ("jupyter", "shell"):
         raise V.argument_invalide("mode", mode, "'jupyter' ou 'shell'.")
-    if mode == "shell" and not _SHELL_MODE_ENABLED:
-        raise shell_mode_disabled()
+    if mode == "shell":
+        shell_policy.require_enabled()
     project = V.nom_projet(args["project"]) if args.get("project") else ""
     sid = (args.get("session_id") or
            (f"proj-{project}" if project else f"dev-{uuid.uuid4().hex[:8]}"))
     attach = args.get("attach_pod") or ""
     if mode == "shell":
         attach = V.nom_k8s("attach_pod", attach)
-        if attach not in _SHELL_MODE_PODS:
-            raise shell_pod_not_allowed(attach, sorted(_SHELL_MODE_PODS))
+        shell_policy.require_pod(attach)
     if (not attach and not args.get("public_url") and not args.get("launch_chart")
             and not project and not T.in_cluster()):
         attach = os.getenv("PASSERELLE_MCP_POD", "")
@@ -169,6 +164,7 @@ async def read_file(mgr, args: dict) -> dict:
     maxb = int(args.get("max_bytes", 100_000))
     if mgr.get(sid).mode == "shell":
         import shlex
+        maxb = max(0, min(maxb, _SHELL_READ_MAX))
         r = await mgr.exec_bash(
             sid, f"head -c {maxb + 1} {shlex.quote(path)}", timeout=60)
         if r["rc"] != 0:
