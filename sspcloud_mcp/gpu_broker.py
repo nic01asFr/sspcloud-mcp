@@ -11,6 +11,13 @@ un seul pod GPU est actif (scale 1) à la fois ; les autres restent scale 0
 Sécurité prod : ne gère QUE les statefulsets préfixés `proj-*` avec le chart GPU
 — les services GPU de prod (pcrs, zebra...) ne sont jamais touchés.
 
+Services GPU suspendables : un StatefulSet hors `proj-*` qu'on veut pouvoir suspendre
+sans le confondre avec la production (un bureau Unreal interactif, par exemple) se
+déclare par le libellé `gpu-broker.sspcloud/service: <nom>`. Il tient le slot à part
+(`service_holder`), n'est jamais préempté par une bascule, ne se suspend que sur
+confirmation explicite (`release(..., confirm=True)`), se reprend par `ensure_slot`
+et n'est jamais coupé par la surveillance d'inactivité.
+
 Reach : port-forward in-pod (RBAC pods/portforward). Health : token Jupyter lisible.
 """
 
@@ -25,6 +32,8 @@ from . import onyxia_registry as O
 from . import transports as T
 
 GPU_CHART = "jupyter-pytorch-gpu"
+# Libellé qui déclare un StatefulSet comme service GPU suspendable (valeur = son nom).
+SERVICE_LABEL = "gpu-broker.sspcloud/service"
 _PROJ_PREFIX = "proj-"
 # statefulset helm = {release}-{chart} ; release = proj-{name}-gpu (canonique).
 # Les releases historiques `proj-{name}` (sans -gpu) avec le chart GPU tiennent
@@ -90,6 +99,50 @@ def list_gpu_statefulsets(namespace: str) -> list[dict]:
     return result
 
 
+def list_gpu_services(namespace: str) -> list[dict]:
+    """Les services GPU suspendables déclarés : [{service, statefulset, replicas}].
+
+    Ne contient que ce qui porte le libellé : la production n'y figure jamais.
+    """
+    import json
+    rc, out, _ = T.kubectl("get", "statefulsets", "-l", SERVICE_LABEL, "-o", "json",
+                           namespace=namespace, timeout=20)
+    if rc != 0 or not out.strip():
+        return []
+    try:
+        items = json.loads(out).get("items", [])
+    except ValueError:
+        return []
+    result = []
+    for item in items:
+        meta = item.get("metadata", {})
+        nom = (meta.get("labels") or {}).get(SERVICE_LABEL, "")
+        if nom and meta.get("name"):
+            result.append({"service": nom, "statefulset": meta["name"],
+                           "replicas": int((item.get("spec") or {}).get("replicas") or 0)})
+    return result
+
+
+def _service_named(services: list[dict], name: str, managed: set[str]) -> dict | None:
+    """Le service déclaré `name`, sauf si un projet géré porte ce nom (le projet prime)."""
+    if name in managed:
+        return None
+    return next((s for s in services if s["service"] == name), None)
+
+
+def _service_pod(pod: str, services: list[dict]) -> bool:
+    """Ce pod est-il une réplique d'un service déclaré ? (`<statefulset>-<rang>`)"""
+    for s in services:
+        prefix = f"{s['statefulset']}-"
+        if pod.startswith(prefix) and pod[len(prefix):].isdigit():
+            return True
+    return False
+
+
+def _active_service(services: list[dict]) -> dict | None:
+    return next((s for s in services if s["replicas"] > 0), None)
+
+
 def current_holder(namespace: str) -> dict | None:
     """Projet dont le pod GPU est actif (replicas>0), ou None."""
     for s in list_gpu_statefulsets(namespace):
@@ -128,6 +181,7 @@ def _external_gpu_pod(namespace: str) -> tuple[str, str] | None:
                            namespace=namespace, timeout=20)
     if rc != 0 or not out.strip():
         return None
+    services = list_gpu_services(namespace)
     try:
         for p in json.loads(out).get("items", []):
             phase = p.get("status", {}).get("phase")
@@ -136,6 +190,8 @@ def _external_gpu_pod(namespace: str) -> tuple[str, str] | None:
             name = p["metadata"]["name"]
             if name.startswith(_PROJ_PREFIX) and name.endswith(f"-{GPU_CHART}-0"):
                 continue  # pod GPU géré par le broker
+            if _service_pod(name, services):
+                continue  # service déclaré : il tient le slot à part (service_holder)
             for c in p["spec"].get("containers", []):
                 req = c.get("resources", {}).get("requests", {})
                 if any("nvidia" in k for k in req):
@@ -291,6 +347,16 @@ def _wait_pod_running(pod: str, namespace: str, timeout_s: int) -> bool:
     return False
 
 
+def _service_actif_error(service: str):
+    from .errors import MCPToolError
+    return MCPToolError(
+        "GPU_SERVICE_ACTIF",
+        f"Le slot GPU est tenu par le service '{service}' (interactif : jamais préempté par une bascule).",
+        f"Sur décision de la personne : gpu_release(project='{service}', confirm=true) le suspend "
+        f"(volume conservé). Pour le reprendre ensuite : gpu_switch(project='{service}').",
+        extra={"suggested_tools": ["gpu_release"], "service": service})
+
+
 def _unschedulable_error(pod: str, reason: str):
     from .errors import MCPToolError
     project = project_of(pod[:-2]) if pod.endswith("-0") else None
@@ -358,6 +424,12 @@ def ensure_slot(project: str, namespace: str, *, preempt: bool = True,
     with _lock:
         holder = current_holder(namespace)
         switched = False
+        services = list_gpu_services(namespace)
+        managed = {s["project"] for s in list_gpu_statefulsets(namespace)}
+        cible_service = _service_named(services, project, managed)
+        if cible_service is not None:
+            return _reprendre_un_service(cible_service, holder, namespace,
+                                         preempt=preempt, timeout_s=timeout_s)
 
         # Déjà sur ce projet + pod up → réutilisation directe (pas de cold start).
         if holder and holder["project"] == project and T.pod_running(target_pod, namespace):
@@ -372,6 +444,11 @@ def ensure_slot(project: str, namespace: str, *, preempt: bool = True,
             _wait_pod_terminated(f"{holder['statefulset']}-0", namespace,
                                  timeout_s=min(120, timeout_s))
             switched = True
+
+        # Un service déclaré (bureau interactif) qui tient le slot n'est jamais préempté.
+        actif = _active_service(services)
+        if actif:
+            raise _service_actif_error(actif["service"])
 
         # Pré-check : un pod GPU HORS projets gérés tient-il le slot ?
         # Basé sur les pods (RBAC toujours OK), indépendant du ResourceQuota.
@@ -406,10 +483,49 @@ def ensure_slot(project: str, namespace: str, *, preempt: bool = True,
                 "reused": False, "project": project}
 
 
-def release(namespace: str, project: str | None = None) -> dict:
-    """Scale 0 le pod GPU actif (ou celui du projet) → libère le slot."""
+def _reprendre_un_service(service: dict, holder: dict | None, namespace: str, *,
+                          preempt: bool, timeout_s: int) -> dict:
+    """Reprend (scale 1) un service GPU suspendu ; sans session Jupyter, il n'en a pas."""
+    sts = service["statefulset"]
+    pod = f"{sts}-0"
+    base = {"pod": pod, "token": "", "project": service["service"], "service": True}
+    if service["replicas"] > 0 and T.pod_running(pod, namespace):
+        return {**base, "switched": False, "reused": True}
+    switched = False
+    if preempt and holder:
+        _suspend(holder["statefulset"], namespace, True)
+        _wait_pod_terminated(f"{holder['statefulset']}-0", namespace,
+                             timeout_s=min(120, timeout_s))
+        switched = True
+    ext = _external_gpu_pod(namespace)
+    if ext:
+        from .errors import no_gpu_quota
+        raise no_gpu_quota(
+            f"slot GPU occupé par '{ext[0]}' ({ext[1]}, hors projets gérés). "
+            "Libérez-le avant de basculer : arrêt du service via l'UI Onyxia, ou "
+            "session_stop(uninstall=true) sur la session qui l'a lancé.")
+    _scale(sts, namespace, 1)
+    _start_watchdog(namespace)
+    if not _wait_pod_running(pod, namespace, timeout_s):
+        from .errors import MCPToolError
+        raise MCPToolError("GPU_POD_TIMEOUT", f"Pod {pod} pas Running à temps.",
+                           "Suivez-le avec workload_status ; le service reste à replicas=1.")
+    return {**base, "switched": switched, "reused": False}
+
+
+def release(namespace: str, project: str | None = None, confirm: bool = False) -> dict:
+    """Scale 0 le pod GPU actif (ou celui du projet) → libère le slot.
+
+    Un service déclaré ne se suspend que sur `confirm=True` : sans elle, l'effet
+    est montré et rien n'est fait. Sans `project`, jamais un service.
+    """
     with _lock:
         if project:
+            services = list_gpu_services(namespace)
+            managed = {s["project"] for s in list_gpu_statefulsets(namespace)}
+            service = _service_named(services, project, managed)
+            if service is not None:
+                return _suspendre_un_service(service, namespace, confirm)
             # Toutes les releases du projet (canonique et historique) à replicas>0.
             active = [x for x in list_gpu_statefulsets(namespace)
                       if x["project"] == project and x["replicas"] > 0]
@@ -427,10 +543,29 @@ def release(namespace: str, project: str | None = None) -> dict:
             return {"released": None, "note": f"aucun statefulset {sts}"}
         holder = current_holder(namespace)
         if not holder:
+            actif = _active_service(list_gpu_services(namespace))
+            if actif:
+                return {"released": None,
+                        "note": f"le slot est tenu par le service '{actif['service']}', qui ne se "
+                                f"suspend que nommément : gpu_release(project='{actif['service']}', confirm=true)"}
             return {"released": None, "note": "aucun pod GPU actif"}
         method = _suspend(holder["statefulset"], namespace, True)
         return {"released": holder["project"], "statefulset": holder["statefulset"],
                 "method": method}
+
+
+def _suspendre_un_service(service: dict, namespace: str, confirm: bool) -> dict:
+    nom, sts = service["service"], service["statefulset"]
+    if service["replicas"] == 0:
+        return {"released": nom, "statefulset": sts, "service": True, "note": "déjà suspendu"}
+    if not confirm:
+        return {"released": None, "confirmation_requise": True, "service": nom,
+                "statefulset": sts,
+                "effet": f"arrête le service '{nom}' (le volume est conservé) et libère le slot GPU ; "
+                         f"reprise : gpu_switch(project='{nom}')",
+                "suite": f"rappeler gpu_release(project='{nom}', confirm=true) une fois la personne d'accord"}
+    _scale(sts, namespace, 0)
+    return {"released": nom, "statefulset": sts, "service": True, "method": "scale"}
 
 
 # ── Statut + utilisation ──────────────────────────────────────────────────────
@@ -456,14 +591,20 @@ def status(namespace: str) -> dict:
     holder = current_holder(namespace)          # projet géré qui tient le slot
     found = _external_gpu_pod(namespace)         # pod hors broker (prod, lancement direct)
     ext = found[0] if found else None
+    services = list_gpu_services(namespace)
+    actif = _active_service(services)            # service déclaré (suspendable) qui tient le slot
     used, limit = _gpu_quota(namespace)
     out = {
         "managed_holder": holder["project"] if holder else None,
+        "service_holder": ({"service": actif["service"], "statefulset": actif["statefulset"]}
+                           if actif else None),
+        "gpu_services": sorted(s["service"] for s in services),
         "external_holder": ext,                  # ex: zebra-gpu-bridge (prod)
         "external_holder_phase": found[1] if found else None,
         "gpu_projects": sorted({p["project"] for p in projects}),
         "quota": {"used": used, "limit": limit},
-        "slot_free": holder is None and ext is None and (not limit or used < limit),
+        "slot_free": (holder is None and ext is None and actif is None
+                      and (not limit or used < limit)),
     }
     if holder:
         pod = f"{holder['statefulset']}-0"

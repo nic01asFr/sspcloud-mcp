@@ -239,6 +239,10 @@ async def gpu_switch(mgr, args: dict) -> dict:
     preempt = bool(args.get("preempt", True))
     info = await asyncio.get_event_loop().run_in_executor(
         None, lambda: G.ensure_slot(project, ns, preempt=preempt))
+    if info.get("service"):
+        # Un service GPU déclaré n'a pas de kernel Jupyter : aucune session ne s'attache.
+        return {"project": project, "pod": info["pod"], "service": True, "gpu": True,
+                "switched": info.get("switched"), "reused": info.get("reused")}
     sid = args.get("session_id") or f"gpu-{project}"
     s = await mgr.start(namespace=ns, session_id=sid, attach_pod=info["pod"],
                         token=info.get("token", ""), gpu=True,
@@ -253,10 +257,12 @@ async def gpu_switch(mgr, args: dict) -> dict:
 
 
 async def gpu_release(mgr, args: dict) -> dict:
-    """Scale 0 le pod GPU actif (ou du projet) → libère le slot GPU."""
+    """Scale 0 le pod GPU actif (ou du projet) → libère le slot GPU.
+
+    Un service GPU déclaré ne se suspend qu'avec `confirm=true` (sinon : l'effet)."""
     ns = _ns(args)
     return await asyncio.get_event_loop().run_in_executor(
-        None, lambda: G.release(ns, args.get("project")))
+        None, lambda: G.release(ns, args.get("project"), bool(args.get("confirm", False))))
 
 
 async def pod_info(mgr, args: dict) -> dict:
@@ -685,14 +691,18 @@ TOOLS: dict = {
         "Fait BASCULER le slot GPU unique vers le pod GPU du projet : scale ↑ sa "
         "cible, scale ↓ les autres proj-*-gpu (préemption). 1ʳᵉ fois = helm install "
         "(cold start ~5-8 min), ensuite = scale rapide (env PVC du projet préservé). "
-        "Retourne une session attachée au kernel GPU.",
+        "Retourne une session attachée au kernel GPU. Un service GPU déclaré (suspendu "
+        "par gpu_release) se reprend de même, sans session ; un service actif n'est "
+        "jamais préempté (GPU_SERVICE_ACTIF).",
         _s({"project": _STR, "preempt": _BOOL, "idle_minutes": _INT,
             "namespace": _STR, "session_id": _STR, "name": _STR}, ["project"])),
 
     "gpu_release": (gpu_release,
         "Scale 0 le pod GPU actif (ou d'un projet) → libère le slot GPU pour un "
-        "autre projet, sans détruire l'environnement (PVC conservé).",
-        _s({"project": _STR, "namespace": _STR}, [])),
+        "autre projet, sans détruire l'environnement (PVC conservé). Un service GPU "
+        "déclaré (bureau interactif) ne se suspend que nommément et avec confirm=true : "
+        "sans elle, l'effet est montré et rien n'est fait.",
+        _s({"project": _STR, "namespace": _STR, "confirm": _BOOL}, [])),
 
     "session_stop": (session_stop,
         "Ferme la session : kernel + port-forward. uninstall=true supprime aussi "
