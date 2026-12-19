@@ -2,6 +2,7 @@
 
 ## 0.6.0 (non publié)
 
+- **Services GPU suspendables** : un StatefulSet hors `proj-*` qu'on veut pouvoir suspendre sans le confondre avec la production (un bureau Unreal interactif) se declare par le libelle `gpu-broker.sspcloud/service: <nom>`. Le courtier le voit (`gpu_status` : `service_holder`, `gpu_services`) au lieu de le ranger en detenteur externe ; `gpu_switch` d'un autre projet ne le preempte jamais et echoue en disant comment le suspendre (`GPU_SERVICE_ACTIF`) ; `gpu_release(project=<nom>)` montre l'effet et ne suspend qu'avec `confirm=true` (sans `project`, jamais un service) ; `gpu_switch(project=<nom>)` le reprend, sans session Jupyter. La surveillance d'inactivite ne le coupe pas. Un pod GPU sans le libelle reste externe et intouche.
 - **Bascule GPU** : la premiere installation d'un projet (`gpu_switch`, `project_start(gpu=true)`)
   voit de nouveau le depot Helm qu'elle declare (`repo inseefrlab not found`). Un pod GPU
   **Pending** hors projets geres compte comme detenteur du slot (`external_holder`,
