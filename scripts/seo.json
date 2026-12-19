@@ -1,0 +1,20 @@
+{
+  "nom": "sspcloud-mcp",
+  "depot": "https://github.com/nic01asFr/sspcloud-mcp",
+  "base": "/sspcloud-mcp/",
+  "licence": "MIT",
+  "pages": [
+    {
+      "lang": "fr",
+      "fichier": "index.html",
+      "chemin": "",
+      "description": "Serveur MCP qui donne à un assistant IA un poste de calcul distant sur SSPCloud : exécuter du code, GPU, notebooks à état, déployer des services."
+    },
+    {
+      "lang": "en",
+      "fichier": "en/index.html",
+      "chemin": "en/",
+      "description": "MCP server that gives an AI assistant a remote compute workstation on SSPCloud: run code, GPU, stateful notebooks, deploy services."
+    }
+  ]
+}
