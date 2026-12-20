@@ -1,0 +1,378 @@
+{
+  "moteur": 1,
+  "slug": "sspcloud-mcp",
+  "nom": "sspcloud-mcp",
+  "depot": "nic01asFr/sspcloud-mcp",
+  "base": "/sspcloud-mcp/",
+  "registre": "technique",
+  "hote": "onyxia",
+  "licence": "MIT",
+  "techs": [
+    "sspcloud",
+    "mcp"
+  ],
+  "maj": "2026-12-20",
+  "inventaire": [
+    {
+      "cle": "outils",
+      "fichier": "sspcloud_mcp/tools.py",
+      "apres": "TOOLS: dict = {",
+      "motif": "^    \"[a-z_]+\":",
+      "attendu": 31
+    }
+  ],
+  "fr": {
+    "titre": "sspcloud-mcp : le calcul SSPCloud piloté par un assistant IA",
+    "description": "Serveur MCP qui donne à un assistant IA un poste de calcul sur SSPCloud : code exécuté, GPU, notebooks à état, services déployés.",
+    "sur": "Service MCP",
+    "h1": "Un poste de calcul SSPCloud, piloté par un assistant IA",
+    "chapo": "sspcloud-mcp donne à un assistant compatible MCP (Claude Desktop, mobile ou Code, Cursor) un poste de travail sur le datalab : pousser un dépôt, exécuter du code, utiliser le GPU, des notebooks à état persistant et déployer des services, depuis la conversation et dans son propre namespace.",
+    "actions": [
+      {
+        "texte": "Démarrer",
+        "href": "#s-demarrer-2"
+      },
+      {
+        "texte": "Code source",
+        "href": "https://github.com/nic01asFr/sspcloud-mcp"
+      }
+    ],
+    "sections": [
+      {
+        "slot": "promesse",
+        "titre": "Le calcul du datalab, à portée de conversation",
+        "texte": [
+          "Un assistant IA sait écrire du code, pas l’exécuter sur une vraie machine. Dès qu’il faut un GPU, un notebook ou un traitement lourd, la conversation s’arrête sur un « à lancer depuis l’interface ». Le datalab SSPCloud offre pourtant du calcul gratuit : sspcloud-mcp fait le pont.",
+          "Un compte SSPCloud ordinaire n’a aucun droit kubectl, et les pods Onyxia sont éphémères, sans port entrant ni adresse publique. Le serveur s’exécute avec les droits d’un namespace, lance et pilote les pods et leur kernel Jupyter, et expose tout cela à l’agent en outils simples et bornés."
+        ]
+      },
+      {
+        "slot": "capacites",
+        "titre": "Ce qu’il permet",
+        "chiffres": [
+          {
+            "valeur": "{{outils}}",
+            "libelle": "outils MCP"
+          },
+          {
+            "valeur": "1",
+            "libelle": "GPU par utilisateur, arbitré entre projets"
+          }
+        ],
+        "cartes": [
+          {
+            "titre": "Exécuter du code",
+            "texte": "Un kernel Python à état persistant (variables, modèle chargé en mémoire) et un shell dans le pod : git, pip, pytest."
+          },
+          {
+            "titre": "GPU arbitré",
+            "texte": "Un emplacement GPU par utilisateur, basculé de projet en projet avec préemption ; l’environnement de chaque projet est préservé sur son volume."
+          },
+          {
+            "titre": "Notebooks complets",
+            "texte": "Créer, exécuter et itérer un .ipynb ; un collègue rouvre le même fichier dans son JupyterLab."
+          },
+          {
+            "titre": "Déployer un service",
+            "texte": "Exposer une API ou une démo en HTTPS depuis la conversation."
+          },
+          {
+            "titre": "Visible dans Onyxia",
+            "texte": "Les pods lancés par le service apparaissent dans « Mes services » ; un arrêt ne désinstalle que ce que le service a lui-même lancé."
+          }
+        ]
+      },
+      {
+        "slot": "demarrer",
+        "titre": "Démarrer",
+        "texte": [
+          "Le plus simple : depuis le catalogue Onyxia, lancer sspcloud-mcp ; le service apparaît dans « Mes services », rôle et adresse réglés. Sinon, depuis un terminal d’un service SSPCloud lancé avec le rôle edit, une commande crée un déploiement durable et affiche la clé du service. Dans Claude, l’adresse …/mcp se colle dans un connecteur ; le formulaire d’autorisation demande cette clé."
+        ],
+        "code": [
+          {
+            "titre": "Installer depuis un terminal SSPCloud (rôle edit)",
+            "texte": "curl -fsSL https://raw.githubusercontent.com/nic01asFr/sspcloud-mcp/main/install.sh | bash"
+          }
+        ],
+        "galerie": [
+          {
+            "src": "assets/autorisation.webp",
+            "alt": "Le formulaire d’autorisation du connecteur : un champ pour la clé du service et un bouton Autoriser.",
+            "legende": "Au premier branchement, le connecteur demande la clé du service."
+          }
+        ],
+        "liens": [
+          {
+            "texte": "Guide d’installation illustré",
+            "href": "https://github.com/nic01asFr/sspcloud-mcp/blob/main/docs/INSTALL-IN-CLUSTER.md"
+          }
+        ]
+      },
+      {
+        "slot": "parcours",
+        "titre": "Une séance type",
+        "etapes": [
+          {
+            "titre": "session_start",
+            "texte": "Attache le pod de travail."
+          },
+          {
+            "titre": "push_repo",
+            "texte": "Clone un dépôt dans le pod."
+          },
+          {
+            "titre": "exec",
+            "texte": "Exécute du Python, qui reste en mémoire, ou une commande shell."
+          },
+          {
+            "titre": "gpu_switch",
+            "texte": "Bascule l’emplacement GPU vers le projet."
+          },
+          {
+            "titre": "pull_artifact",
+            "texte": "Rapatrie le livrable."
+          },
+          {
+            "titre": "session_stop",
+            "texte": "Libère le kernel et la connexion."
+          }
+        ]
+      },
+      {
+        "slot": "usages",
+        "titre": "Quand ça compte",
+        "cartes": [
+          {
+            "titre": "Entraîner ou évaluer sur GPU",
+            "texte": "L’agent bascule le GPU vers le projet, charge le modèle une fois et enchaîne les évaluations : le modèle reste en mémoire d’un appel à l’autre."
+          },
+          {
+            "titre": "Un notebook partagé",
+            "texte": "L’analyse se construit dans un .ipynb exécuté dans le pod ; un collègue le rouvre tel quel dans son JupyterLab."
+          },
+          {
+            "titre": "Publier une démo",
+            "texte": "Une API ou une interface de démonstration est exposée en HTTPS depuis la conversation, sans passer par l’interface Onyxia."
+          }
+        ]
+      },
+      {
+        "slot": "journal",
+        "titre": "Nouveautés",
+        "journal": [
+          {
+            "date": "2026-10-11",
+            "texte": "Version 0.5.0 : pods neufs pris en charge, pods lancés visibles dans « Mes services », sessions qui survivent à un redéploiement, alignement des volumes."
+          },
+          {
+            "date": "2026-10-11",
+            "texte": "Chart 0.4.0 : image sur GHCR et chart Helm publié, installation en une commande enregistrée dans « Mes services »."
+          }
+        ]
+      },
+      {
+        "slot": "savoir",
+        "titre": "À savoir",
+        "points": [
+          {
+            "titre": "Durée de vie",
+            "texte": "Le serveur est le processus principal d’un Deployment Kubernetes : il redémarre seul, n’est jamais suspendu automatiquement et survit à la fermeture des autres pods."
+          },
+          {
+            "titre": "Accès",
+            "texte": "Connecteur OAuth 2.1 avec PKCE pour Claude Desktop, mobile et claude.ai ; en-tête statique pour Claude Code ou Cursor. La clé du service est générée à l’installation et n’est connue que de la personne qui l’installe."
+          },
+          {
+            "titre": "Périmètre",
+            "texte": "Usage individuel : chacun installe son service dans son namespace, sans accès aux pods d’autrui."
+          },
+          {
+            "titre": "GPU",
+            "texte": "Un seul GPU par utilisateur SSPCloud ; la première allocation d’un pod GPU prend environ 5 à 8 minutes."
+          },
+          {
+            "titre": "Connexion au kernel",
+            "texte": "Le WebSocket du kernel ne traverse pas l’ingress Onyxia de façon fiable : l’hébergement dans le cluster, recommandé, passe par l’intérieur."
+          }
+        ]
+      }
+    ]
+  },
+  "en": {
+    "titre": "sspcloud-mcp: SSPCloud compute driven by an AI assistant",
+    "description": "MCP server giving an AI assistant a compute workstation on SSPCloud: code execution, GPU, stateful notebooks, deployed services.",
+    "sur": "MCP service",
+    "h1": "An SSPCloud workstation, driven by an AI assistant",
+    "chapo": "sspcloud-mcp gives an MCP-compatible assistant (Claude Desktop, mobile or Code, Cursor) a workstation on the datalab: push a repository, run code, use the GPU, notebooks with persistent state and deploy services, from the conversation and in one’s own namespace.",
+    "actions": [
+      {
+        "texte": "Get started",
+        "href": "#s-demarrer-2"
+      },
+      {
+        "texte": "Source code",
+        "href": "https://github.com/nic01asFr/sspcloud-mcp"
+      }
+    ],
+    "sections": [
+      {
+        "slot": "promesse",
+        "titre": "The datalab’s compute, within reach of a conversation",
+        "texte": [
+          "An AI assistant can write code, not run it on a real machine. As soon as a GPU, a notebook or heavy processing is needed, the conversation stops at a “run it from the interface”. Yet the SSPCloud datalab offers free compute: sspcloud-mcp is the bridge.",
+          "An ordinary SSPCloud account has no kubectl rights, and Onyxia pods are ephemeral, with no inbound port or public address. The server runs with a namespace’s rights, starts and drives pods and their Jupyter kernel, and exposes all of it to the agent as simple, bounded tools."
+        ]
+      },
+      {
+        "slot": "capacites",
+        "titre": "What it does",
+        "chiffres": [
+          {
+            "valeur": "{{outils}}",
+            "libelle": "MCP tools"
+          },
+          {
+            "valeur": "1",
+            "libelle": "GPU per user, arbitrated between projects"
+          }
+        ],
+        "cartes": [
+          {
+            "titre": "Run code",
+            "texte": "A Python kernel with persistent state (variables, model loaded in memory) and a shell in the pod: git, pip, pytest."
+          },
+          {
+            "titre": "Arbitrated GPU",
+            "texte": "One GPU slot per user, switched from project to project with pre-emption; each project’s environment is kept on its volume."
+          },
+          {
+            "titre": "Full notebooks",
+            "texte": "Create, run and iterate on an .ipynb; a colleague reopens the same file in their JupyterLab."
+          },
+          {
+            "titre": "Deploy a service",
+            "texte": "Expose an API or a demo over HTTPS from the conversation."
+          },
+          {
+            "titre": "Visible in Onyxia",
+            "texte": "Pods started by the service appear in “My services”; stopping only uninstalls what the service itself started."
+          }
+        ]
+      },
+      {
+        "slot": "demarrer",
+        "titre": "Get started",
+        "texte": [
+          "Simplest: from the Onyxia catalogue, start sspcloud-mcp; the service appears in “My services”, with role and address set. Otherwise, from a terminal of an SSPCloud service started with the edit role, one command creates a durable deployment and shows the service key. In Claude, the …/mcp address is pasted into a connector; the authorisation form asks for that key."
+        ],
+        "code": [
+          {
+            "titre": "Install from an SSPCloud terminal (edit role)",
+            "texte": "curl -fsSL https://raw.githubusercontent.com/nic01asFr/sspcloud-mcp/main/install.sh | bash"
+          }
+        ],
+        "galerie": [
+          {
+            "src": "assets/autorisation.webp",
+            "alt": "The connector authorisation form: a field for the service key and an Authorise button.",
+            "legende": "On first connection, the connector asks for the service key."
+          }
+        ],
+        "liens": [
+          {
+            "texte": "Illustrated installation guide",
+            "href": "https://github.com/nic01asFr/sspcloud-mcp/blob/main/docs/INSTALL-IN-CLUSTER.md"
+          }
+        ]
+      },
+      {
+        "slot": "parcours",
+        "titre": "A typical session",
+        "etapes": [
+          {
+            "titre": "session_start",
+            "texte": "Attaches the working pod."
+          },
+          {
+            "titre": "push_repo",
+            "texte": "Clones a repository into the pod."
+          },
+          {
+            "titre": "exec",
+            "texte": "Runs Python, which stays in memory, or a shell command."
+          },
+          {
+            "titre": "gpu_switch",
+            "texte": "Switches the GPU slot to the project."
+          },
+          {
+            "titre": "pull_artifact",
+            "texte": "Brings the deliverable back."
+          },
+          {
+            "titre": "session_stop",
+            "texte": "Releases the kernel and the connection."
+          }
+        ]
+      },
+      {
+        "slot": "usages",
+        "titre": "When it matters",
+        "cartes": [
+          {
+            "titre": "Train or evaluate on GPU",
+            "texte": "The agent switches the GPU to the project, loads the model once and runs evaluations one after another: the model stays in memory from one call to the next."
+          },
+          {
+            "titre": "A shared notebook",
+            "texte": "The analysis is built in an .ipynb run in the pod; a colleague reopens it as is in their JupyterLab."
+          },
+          {
+            "titre": "Publish a demo",
+            "texte": "An API or a demo interface is exposed over HTTPS from the conversation, without going through the Onyxia interface."
+          }
+        ]
+      },
+      {
+        "slot": "journal",
+        "titre": "What’s new",
+        "journal": [
+          {
+            "date": "2026-10-11",
+            "texte": "Version 0.5.0: fresh pods supported, started pods visible in “My services”, sessions surviving a redeployment, volume alignment."
+          },
+          {
+            "date": "2026-10-11",
+            "texte": "Chart 0.4.0: image on GHCR and published Helm chart, one-command installation registered in “My services”."
+          }
+        ]
+      },
+      {
+        "slot": "savoir",
+        "titre": "Good to know",
+        "points": [
+          {
+            "titre": "Lifetime",
+            "texte": "The server is the main process of a Kubernetes Deployment: it restarts on its own, is never suspended automatically and outlives the other pods."
+          },
+          {
+            "titre": "Access",
+            "texte": "OAuth 2.1 connector with PKCE for Claude Desktop, mobile and claude.ai; static header for Claude Code or Cursor. The service key is generated at installation and known only to the person who installs it."
+          },
+          {
+            "titre": "Scope",
+            "texte": "Individual use: each person installs their service in their own namespace, with no access to other people’s pods."
+          },
+          {
+            "titre": "GPU",
+            "texte": "A single GPU per SSPCloud user; the first allocation of a GPU pod takes about 5 to 8 minutes."
+          },
+          {
+            "titre": "Kernel connection",
+            "texte": "The kernel WebSocket does not cross the Onyxia ingress reliably: hosting inside the cluster, the recommended mode, goes through the inside."
+          }
+        ]
+      }
+    ]
+  }
+}

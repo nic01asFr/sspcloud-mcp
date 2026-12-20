@@ -1,10 +1,12 @@
 name: Pages
-# Publie la vitrine (dossier site/) sur GitHub Pages (miroir GitHub du dépôt GitLab).
+# Construit la vitrine (site/vitrine.json, moteur commun dans site/maison/) et la publie sur GitHub Pages.
+# La construction échoue si le nombre d'outils annoncé ne correspond plus à sspcloud_mcp/tools.py.
 on:
   push:
     branches: [main]
     paths:
       - 'site/**'
+      - 'sspcloud_mcp/tools.py'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -25,9 +27,16 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Construire et vérifier la vitrine
+        run: |
+          node site/generate.mjs
+          node --test site/generate.test.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: site/dist
       - id: deploy
         uses: actions/deploy-pages@v4

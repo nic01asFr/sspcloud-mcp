@@ -27,3 +27,4 @@ kubeconfig*
 
 # etat local WikiChat (ne pas versionner)
 .wikichat/
+site/dist/
